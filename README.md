@@ -10,7 +10,7 @@ This project is based on monkins1010 https://github.com/monkins1010/verusid-logi
 
 2. A VerusId for signing - can be created in Verus Desktop App or Verus CLI - find more information here: https://verus.io/wallet.
 
-3. The private key (WIF) of the R address that holds the above VerusId.
+3. The private key (WIF) of the R address that holds above VerusId
 
 4. To make a valid login with mobile phone the Verus Login Server needs to be deployed on a public server or tunneled locally with port forward (visual code) or use grok for complete access. Localhost will not work.
 
@@ -20,7 +20,7 @@ This project is based on monkins1010 https://github.com/monkins1010/verusid-logi
    - Login servers Identity,
    - Private Key,
    - Change JWT secret (Use at least 32 random characters)
-   - Change your servers endpoint.
+   - Changes your servers endpoint.
 
 2. Make sure you do not upload your Private key to Github.
 
@@ -31,3 +31,16 @@ This project is based on monkins1010 https://github.com/monkins1010/verusid-logi
 ## How to run
 
 node index.js
+
+## Session verification
+
+`GET /verify-session` accepts a bearer token and returns the signed Verus identity
+and name. Invalid or expired tokens return HTTP 401. Deploy the login server
+before updating collections. Existing tokens issued before names were included
+in the signature require users to sign in again.
+
+Collections verifies each highscore submission with this endpoint and uses the
+verified name rather than a browser-supplied name. Existing scores were not
+verified retrospectively; an existing score with a matching name is associated
+with the first authenticated identity to submit that name. Authentication alone
+does not validate game scores.

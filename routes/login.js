@@ -19,6 +19,7 @@ const VerusId = new VerusIdInterface(CHAIN, API);
 
 const R_ADDRESS_VERSION = 60;
 const I_ADDRESS_VERSION = 102;
+const LOGIN_CHALLENGE_TTL_MS = 2 * 60 * 1000;
 
 function generateChallengeID(len = 20) {
   const buf = randomBytes(len);
@@ -87,12 +88,14 @@ module.exports = app.post("/login", async (req, res) => {
     success: true,
   };
 
+  let challenge_id;
   try {
-    const challenge_id = generateChallengeID();
+    challenge_id = generateChallengeID();
 
     registeredChallengeIDs.add(challenge_id);
+    setTimeout(() => registeredChallengeIDs.delete(challenge_id), LOGIN_CHALLENGE_TTL_MS).unref();
 
-    VerusId.createLoginConsentRequest(
+    const retval = await VerusId.createLoginConsentRequest(
       SIGNING_IADDRESS,
       new primitives.LoginConsentChallenge({
         challenge_id: challenge_id,
@@ -113,28 +116,27 @@ module.exports = app.post("/login", async (req, res) => {
       null,
       null,
       CHAIN_IADDRESS,
-    ).then(async (retval) => {
-      const _reso = await VerusId.verifyLoginConsentRequest(
-        primitives.LoginConsentRequest.fromWalletDeeplinkUri(
-          retval.toWalletDeeplinkUri(),
-        ),
-        null,
-        CHAIN_IADDRESS,
-      );
-      console.log("Login Request Signed Correctly: ", _reso, challenge_id);
+    );
+    const verified = await VerusId.verifyLoginConsentRequest(
+      primitives.LoginConsentRequest.fromWalletDeeplinkUri(
+        retval.toWalletDeeplinkUri(),
+      ),
+      null,
+      CHAIN_IADDRESS,
+    );
+    if (!verified) throw new Error("Login request signature verification failed");
 
-      reply.data = {
-        deepLink: retval.toWalletDeeplinkUri(),
-        challengeID: challenge_id,
-      };
-      reply.success = true;
-      res.status(200).send(reply);
-    });
+    reply.data = {
+      deepLink: retval.toWalletDeeplinkUri(),
+      challengeID: challenge_id,
+    };
+    return res.status(200).send(reply);
   } catch (e) {
-    reply.error = e?.message ? e.message : e.error ? e.error.toString() : e;
+    if (challenge_id) registeredChallengeIDs.delete(challenge_id);
+    reply.error = "Unable to create login request";
     reply.success = false;
-    res.send(reply);
-    console.log("Whoops something went wrong: ", reply);
+    console.error("Unable to create login request:", e);
+    return res.status(500).send(reply);
   }
 });
 
@@ -154,17 +156,21 @@ module.exports = app.post("/verusidlogin", async (req, res) => {
       res.status(400).send(false);
       return;
     }
+    registeredChallengeIDs.delete(challengeID);
 
     // Check user is allowed to login here if only certain iaddress are allowed to login...
 
     const { result } = await VerusId.interface.getIdentity(
       loginRequest.signing_id,
     );
+    if (typeof result?.friendlyname !== "string" || !result.friendlyname.trim()) {
+      throw new Error("Login identity has no friendly name");
+    }
 
     for (const [client] of clients) {
       if (client.readyState === 1 && client.params === challengeID) {
         const accessToken = await JWT.sign(
-          { idLoggedIn: loginRequest.signing_id },
+          { idLoggedIn: loginRequest.signing_id, name: result.friendlyname },
           JWT_SECRET,
           {
             expiresIn: "4h",
@@ -178,7 +184,6 @@ module.exports = app.post("/verusidlogin", async (req, res) => {
             name: result.friendlyname,
           }),
         );
-        registeredChallengeIDs.delete(challengeID);
         break; // Exit the loop after sending the message
       }
     }
@@ -190,4 +195,44 @@ module.exports = app.post("/verusidlogin", async (req, res) => {
       .status(400)
       .send(e?.message ? e.message : e.error ? e.error.toString() : e);
   }
+});
+
+app.get("/verify-session", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const match = /^Bearer (\S+)$/i.exec(req.headers.authorization || "");
+  if (!match) {
+    return res.status(401).json({ success: false, error: "Token required" });
+  }
+  if (!JWT_SECRET) {
+    console.error("JWT_SECRET is not configured");
+    return res.status(503).json({ success: false, error: "Session verification unavailable" });
+  }
+
+  let payload;
+  try {
+    payload = JWT.verify(match[1], JWT_SECRET, { algorithms: ["HS256"] });
+  } catch (err) {
+    if (err instanceof JWT.JsonWebTokenError) {
+      return res.status(401).json({ success: false, error: "Invalid or expired token" });
+    }
+    console.error("Session verification failed:", err);
+    return res.status(503).json({ success: false, error: "Session verification unavailable" });
+  }
+
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    typeof payload.idLoggedIn !== "string" ||
+    !payload.idLoggedIn.trim() ||
+    typeof payload.name !== "string" ||
+    !payload.name.trim() ||
+    !Number.isFinite(payload.exp)
+  ) {
+    return res.status(401).json({ success: false, error: "Invalid session claims" });
+  }
+
+  return res.json({
+    success: true,
+    data: { iaddress: payload.idLoggedIn, name: payload.name },
+  });
 });
