@@ -5,6 +5,7 @@ const bodyParser = require("body-parser");
 const cookieParser = require("cookie-parser");
 
 const login = require("./routes/login")
+const { createInvoiceRouter } = require("./routes/invoices");
 const wss = require('./routes/websocket');
 
 //express setup
@@ -33,6 +34,7 @@ app.use(cookieParser());
 app.use('/', wss.app);
 
 app.use('/', login);
+app.use('/invoices', createInvoiceRouter());
 
 app.listen(port, () => {
     console.log(`running server on port ${port}`);

@@ -32,6 +32,66 @@ This project is based on monkins1010 https://github.com/monkins1010/verusid-logi
 
 node index.js
 
+## VerusPay invoice signing
+
+`POST /invoices` is a server-to-server endpoint for the dashboard. It uses the
+existing `SIGNING_IADDRESS` and `PRIVATE_KEY`; no private key is returned. Existing
+login endpoints are unchanged.
+
+Deploy this folder as its own application (it is CommonJS, unlike the dashboard).
+Run `yarn install --frozen-lockfile`, then `yarn test`, and restart `node index.js`.
+The SDK and invoice primitives are pinned in the updated manifest and lockfile.
+
+Set these values in the login server's private `.env`:
+
+- `CHAIN=VRSC` and `CHAIN_IADDRESS=i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV`.
+- `API`: the existing mainnet RPC service used by the SDK.
+- `SIGNING_IADDRESS` and `PRIVATE_KEY`: the existing mainnet login signer.
+- `INVOICE_RECIPIENT_IADDRESS`: the receiving VerusID's i-address. This can be
+  different from the signer; its spending key is not needed.
+- `INVOICE_SERVICE_TOKEN`: a new random service credential of at least 32 bytes.
+  Generate it with `openssl rand -hex 32`; keep it only on the dashboard backend
+  and login server, never in browser code.
+- `INVOICE_MIN_VRSC` and `INVOICE_MAX_VRSC`: positive VRSC decimal strings defining
+  allowed amounts. Choose limits appropriate to your checkout pricing.
+
+The dashboard backend sends over HTTPS:
+
+```http
+POST /invoices
+Authorization: Bearer <INVOICE_SERVICE_TOKEN>
+Content-Type: application/json
+
+{"orderId":"unique-dashboard-order-id","amountVrsc":"14.12345678"}
+```
+
+Amounts must be strings with at most eight decimals. The client cannot override
+the recipient, signer, currency or expiry. The response is
+`{success:true,data:{orderId,amountSatoshis,currencyId,recipient,signingIdentity,expiryHeight,deepLink,qrString}}`.
+Render `qrString` as the QR payload and use `deepLink` for the wallet link.
+Invoices expire at the current height plus 30 blocks, not a guaranteed 30 minutes.
+The generated invoice is round-tripped through the SDK and its signature verified
+before returning it.
+
+Repeated order IDs with the same amount share the same result for up to 30
+minutes within one process; different amounts return HTTP 409. This bounded
+in-memory deduplication does not survive restart or coordinate replicas. The
+dashboard must persist orders and returned invoices before displaying them, and
+must not treat this endpoint as a durable order store. At most four invoice
+generations run concurrently. RPC requests have a 15-second timeout.
+
+Keep this endpoint behind HTTPS and preferably restrict it to your dashboard
+server at the reverse proxy. Missing configuration returns 503, invalid
+authentication 401, invalid input 400, and signing/verification failures 502.
+SDK errors are not logged verbatim because they can contain credentials.
+
+This implements legacy VerusPay v3 invoices for the documented wallet flow; the
+SDK also offers newer generic request APIs. **It does not implement payment
+matching, subscription activation, or a unique on-chain order tag.** Do not
+activate premium from amount/recipient/time matching alone. Verify compatibility
+with your Verus Mobile version and establish unique payment matching before
+enabling real checkout. No live payment or signing key was used in local tests.
+
 ## Session verification
 
 `GET /verify-session` accepts a bearer token and returns the signed Verus identity

@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test routes/*.test.js"
   },
   "keywords": [],
   "author": "",
@@ -19,9 +19,9 @@
     "express-ws": "^5.0.2",
     "jsonwebtoken": "^9.0.2",
     "twilio": "^5.3.5",
-    "verusid-ts-client": "https://github.com/VerusCoin/verusid-ts-client.git"
+    "verusid-ts-client": "git+https://github.com/VerusCoin/verusid-ts-client.git#249b42de8da823318e8b20a4eaf515f9e8e3e68b"
   },
   "resolutions": {
-    "verus-typescript-primitives": "https://github.com/VerusCoin/verus-typescript-primitives.git"
+    "verus-typescript-primitives": "git+https://github.com/VerusCoin/verus-typescript-primitives.git#a89f59a21f4735a9014a7a3a6c64b5d509b0d096"
   }
 }
