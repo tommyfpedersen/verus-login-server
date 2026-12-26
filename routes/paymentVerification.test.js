@@ -162,4 +162,16 @@ test("the verifier endpoint requires service authentication and works without a 
   const result = await response.json();
   assert.equal(result.data.status, "matched_confirmed");
   assert.equal(result.data.premiumActivated, false);
+  const logs = [];
+  t.mock.method(console, "error", (...args) => logs.push(args));
+  const originalRequest = f.verus.interface.request;
+  f.verus.interface.request = request => request.cmd === "getblockheader"
+    ? Promise.resolve({ error: { code: -32601, message: "private-upstream-error" } })
+    : originalRequest(request);
+  const failedResponse = await request(body);
+  assert.equal(failedResponse.status, 503);
+  const failure = await failedResponse.json();
+  assert.equal(failure.stage, "getblockheader");
+  assert.equal(failure.rpcCode, -32601);
+  assert.doesNotMatch(JSON.stringify({ failure, logs }), /private-upstream-error|test-service-token/);
 });

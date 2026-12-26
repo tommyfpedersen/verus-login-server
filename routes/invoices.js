@@ -1,6 +1,6 @@
 const { Router } = require("express");
 const { timingSafeEqual, createHash } = require("node:crypto");
-const { verifyInvoiceTransaction } = require("./paymentVerification");
+const { verifyInvoiceTransaction, VerificationError } = require("./paymentVerification");
 
 const MAINNET = "i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV";
 
@@ -54,9 +54,14 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
         recipient: env.INVOICE_RECIPIENT_IADDRESS, signer: env.SIGNING_IADDRESS
       });
       return res.json({ success: true, data });
-    } catch {
-      console.error("Read-only invoice transaction verification failed");
-      return res.status(503).json({ success: false, error: "Unable to verify this transaction. Please try again." });
+    } catch (error) {
+      const diagnostic = error instanceof VerificationError
+        ? { stage: error.stage, ...(error.rpcCode !== undefined ? { rpcCode: error.rpcCode } : {}) }
+        : { stage: "invoice-or-transaction-validation" };
+      console.error("Read-only invoice transaction verification failed:", diagnostic);
+      return res.status(503).json({
+        success: false, error: "Unable to verify this transaction. Please try again.", ...diagnostic
+      });
     } finally {
       active--;
     }

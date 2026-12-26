@@ -122,6 +122,10 @@ The dashboard supplies the private invoice from its owner-bound order record.
 The RPC endpoint must allow `getinfo`, `getbestblockhash`, verbose
 `getrawtransaction`, `getblock`, `getblockhash`, `getblockheader` and the existing
 identity-signature verification lookups.
+Verification failures expose only a safe `stage` and, when available, a numeric
+`rpcCode`. These distinguish missing/failed RPC methods from block validation
+and chain-snapshot changes without exposing the upstream error text, invoice
+or credentials.
 
 The response reports `readOnly:true`, `premiumActivated:false`, transaction ID,
 status, matching output indexes, sampled chain tip and current confirmations.

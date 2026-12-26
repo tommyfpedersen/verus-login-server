@@ -3,9 +3,19 @@ const { Transaction, networks, script: bitcoinScript } = require("@bitgo/utxo-li
 const MAINNET = "i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV";
 const hashPattern = /^[a-f0-9]{64}$/;
 
+class VerificationError extends Error {
+  constructor(stage, message, rpcCode) {
+  super(message);
+  this.stage = stage;
+  if (Number.isSafeInteger(rpcCode)) this.rpcCode = rpcCode;
+  }
+}
+
 async function rpcResult(rpc, cmd, params) {
   const response = await rpc.request({ cmd, getParams: () => params });
-  if (response?.error != null || response?.result == null) throw new Error("Blockchain lookup failed");
+  if (response?.error != null || response?.result == null) {
+  throw new VerificationError(cmd, "Blockchain lookup failed", response?.error?.code);
+  }
   return response.result;
 }
 
@@ -70,7 +80,7 @@ async function verifyInvoiceTransaction({ verus, primitives, invoiceDeepLink, tx
   if (typeof observedTip !== "string" || !hashPattern.test(observedTip)) throw new Error("Invalid chain tip");
   async function finish(data) {
     if (await rpcResult(rpc, "getbestblockhash", []) !== observedTip) {
-      throw new Error("Chain changed during verification; retry");
+      throw new VerificationError("chain-snapshot", "Chain changed during verification; retry");
     }
     return { txid, readOnly: true, premiumActivated: false, observedTip, ...data };
   }
@@ -80,7 +90,7 @@ async function verifyInvoiceTransaction({ verus, primitives, invoiceDeepLink, tx
   if (response?.error != null || !raw || typeof raw.hex !== "string" ||
       !/^(?:[a-f0-9]{2})+$/i.test(raw.hex) || raw.hex.length > 4000000 ||
       raw.txid !== txid || !Number.isSafeInteger(raw.confirmations ?? 0)) {
-    throw new Error("Invalid transaction response");
+    throw new VerificationError("transaction-response", "Invalid transaction response", response?.error?.code);
   }
   const transaction = Transaction.fromHex(raw.hex, networks.verus);
   if (transaction.getId() !== txid) throw new Error("Transaction hash does not match raw bytes");
@@ -93,14 +103,16 @@ async function verifyInvoiceTransaction({ verus, primitives, invoiceDeepLink, tx
   if (!hashPattern.test(raw.blockhash)) throw new Error("Invalid block hash");
   const block = await rpcResult(rpc, "getblock", [raw.blockhash, 1]);
   if (block.hash !== raw.blockhash || !Number.isSafeInteger(block.height) || block.height < 0 ||
-      !Array.isArray(block.tx) || !block.tx.includes(txid)) throw new Error("Invalid containing block");
+      !Array.isArray(block.tx) || !block.tx.includes(txid)) {
+    throw new VerificationError("block-validation", "Invalid containing block");
+  }
   const canonicalHash = await rpcResult(rpc, "getblockhash", [block.height]);
   if (canonicalHash !== raw.blockhash || raw.confirmations < 0) {
     return finish({ status: mismatch || "orphaned", confirmations: 0, outputIndexes });
   }
   const tip = await rpcResult(rpc, "getblockheader", [observedTip, true]);
   if (tip.hash !== observedTip || !Number.isSafeInteger(tip.height) || tip.height < block.height) {
-    throw new Error("Invalid chain height");
+    throw new VerificationError("tip-validation", "Invalid chain height");
   }
   const confirmations = tip.height - block.height + 1;
   const status = mismatch || (block.height < startHeight ? "before_invoice" :
@@ -108,4 +120,4 @@ async function verifyInvoiceTransaction({ verus, primitives, invoiceDeepLink, tx
   return finish({ status, confirmations, outputIndexes, blockHeight: block.height, blockHash: block.hash });
 }
 
-module.exports = { verifyInvoiceTransaction };
+module.exports = { verifyInvoiceTransaction, VerificationError };
