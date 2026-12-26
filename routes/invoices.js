@@ -1,5 +1,6 @@
 const { Router } = require("express");
 const { timingSafeEqual, createHash } = require("node:crypto");
+const { verifyInvoiceTransaction } = require("./paymentVerification");
 
 const MAINNET = "i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV";
 
@@ -16,7 +17,7 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
   const pending = new Map();
   const lifetime = 30 * 60 * 1000;
   let active = 0;
-  router.post("/", async (req, res) => {
+  router.use((req, res, next) => {
     res.set("Cache-Control", "no-store");
     const secret = env.INVOICE_SERVICE_TOKEN;
     if (typeof secret !== "string" || Buffer.byteLength(secret) < 32) {
@@ -29,6 +30,38 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
     if (a.length !== b.length || !timingSafeEqual(a, b)) {
       return res.status(401).json({ success: false, error: "Service authentication required." });
     }
+    next();
+  });
+  router.post("/verify-transaction", async (req, res) => {
+    if (env.CHAIN !== "VRSC" || env.CHAIN_IADDRESS !== MAINNET || !env.API ||
+        !env.INVOICE_RECIPIENT_IADDRESS || !env.SIGNING_IADDRESS) {
+      return res.status(503).json({ success: false, error: "Invoice verifier is not configured." });
+    }
+    const { txid, invoiceDeepLink } = req.body || {};
+    if (typeof txid !== "string" || !/^[a-f0-9]{64}$/.test(txid) ||
+        typeof invoiceDeepLink !== "string" || invoiceDeepLink.length > 16000 ||
+        !/^i[a-z0-9]{33}:\/\/x-callback-url\/i[a-z0-9]{33}\/[a-z0-9_-]+$/i.test(invoiceDeepLink) ||
+        Object.keys(req.body).some(key => !["txid", "invoiceDeepLink"].includes(key))) {
+      return res.status(400).json({ success: false, error: "Provide txid and a signed invoice deep link." });
+    }
+    if (active >= 4) return res.status(503).json({ success: false, error: "Invoice service is busy. Try again later." });
+    active++;
+    try {
+      const library = sdk || require("verusid-ts-client");
+      const verus = client || new library.VerusIdInterface(env.CHAIN, env.API, { timeout: 15000 });
+      const data = await verifyInvoiceTransaction({
+        verus, primitives: library.primitives, txid, invoiceDeepLink,
+        recipient: env.INVOICE_RECIPIENT_IADDRESS, signer: env.SIGNING_IADDRESS
+      });
+      return res.json({ success: true, data });
+    } catch {
+      console.error("Read-only invoice transaction verification failed");
+      return res.status(503).json({ success: false, error: "Unable to verify this transaction. Please try again." });
+    } finally {
+      active--;
+    }
+  });
+  router.post("/", async (req, res) => {
     const min = amountUnits(env.INVOICE_MIN_VRSC);
     const max = amountUnits(env.INVOICE_MAX_VRSC);
     if (env.CHAIN !== "VRSC" || env.CHAIN_IADDRESS !== MAINNET ||

@@ -112,6 +112,27 @@ activate premium from amount/recipient/time matching alone. Verify compatibility
 with your Verus Mobile version and establish unique payment matching before
 enabling real checkout. No live payment or signing key was used in local tests.
 
+## Read-only invoice transaction verification
+
+`POST /invoices/verify-transaction` uses the same service bearer credential and
+accepts only `{txid,invoiceDeepLink}`. It verifies the signed tagged v4 invoice
+against the configured mainnet signer and recipient, then reads VRSC mainnet
+through the existing SDK/RPC endpoint. No signing key is needed for this route.
+The dashboard supplies the private invoice from its owner-bound order record.
+The RPC endpoint must allow `getinfo`, `getbestblockhash`, verbose
+`getrawtransaction`, `getblock`, `getblockhash`, `getblockheader` and the existing
+identity-signature verification lookups.
+
+The response reports `readOnly:true`, `premiumActivated:false`, transaction ID,
+status, matching output indexes, sampled chain tip and current confirmations.
+Only one direct native identity output with the exact signed amount and X-tag
+can match. Canonical block membership, invoice signature height and expiry
+height are checked. Missing, unconfirmed, unmatched, ambiguous, orphaned,
+premature and expired results do not mean paid. Malformed data or a changing
+chain tip fails explicitly with 503; no SDK errors or private invoices are
+logged. The route shares the four-request service concurrency ceiling and does
+not broadcast, claim outputs, update orders or activate subscriptions.
+
 ## Session verification
 
 `GET /verify-session` accepts a bearer token and returns the signed Verus identity
