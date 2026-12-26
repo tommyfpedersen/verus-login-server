@@ -1,6 +1,6 @@
 const { Router } = require("express");
 const { timingSafeEqual, createHash } = require("node:crypto");
-const { verifyInvoiceTransaction, VerificationError } = require("./paymentVerification");
+const { verifyInvoiceTransaction, VerificationError, createBlockReadRpc } = require("./paymentVerification");
 
 const MAINNET = "i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV";
 
@@ -12,7 +12,7 @@ function amountUnits(value) {
   return BigInt(whole) * 100000000n + BigInt(fraction.padEnd(8, "0"));
 }
 
-function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } = {}) {
+function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now, fetchImpl = fetch } = {}) {
   const router = Router();
   const pending = new Map();
   const lifetime = 30 * 60 * 1000;
@@ -51,7 +51,9 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
       const verus = client || new library.VerusIdInterface(env.CHAIN, env.API, { timeout: 15000 });
       const data = await verifyInvoiceTransaction({
         verus, primitives: library.primitives, txid, invoiceDeepLink,
-        recipient: env.INVOICE_RECIPIENT_IADDRESS, signer: env.SIGNING_IADDRESS
+        recipient: env.INVOICE_RECIPIENT_IADDRESS, signer: env.SIGNING_IADDRESS,
+        ...(env.INVOICE_BLOCKCHAIN_API_BASE_URL
+          ? { blockRpc: createBlockReadRpc(env.INVOICE_BLOCKCHAIN_API_BASE_URL, fetchImpl) } : {})
       });
       return res.json({ success: true, data });
     } catch (error) {

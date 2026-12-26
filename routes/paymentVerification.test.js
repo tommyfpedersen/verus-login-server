@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { ECPair, networks } = require("@bitgo/utxo-lib");
 const { primitives: p, VerusIdInterface } = require("verusid-ts-client");
-const { verifyInvoiceTransaction } = require("./paymentVerification");
+const { verifyInvoiceTransaction, createBlockReadRpc } = require("./paymentVerification");
 
 const chain = "i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV";
 const blockHash = "ab".repeat(32);
@@ -61,8 +61,8 @@ async function fixture(outputs) {
     changeTip() { changed = true; },
     setMissing() { missing = true; },
     setWrongChain() { wrongChain = true; },
-    verify() { return verifyInvoiceTransaction({
-      verus, primitives: p, invoiceDeepLink: invoice.toWalletDeeplinkUri(), txid, recipient: chain, signer: chain
+    verify(blockRpc) { return verifyInvoiceTransaction({
+      verus, primitives: p, invoiceDeepLink: invoice.toWalletDeeplinkUri(), txid, recipient: chain, signer: chain, blockRpc
     }); }
   };
 }
@@ -152,6 +152,7 @@ test("the verifier endpoint requires service authentication and works without a 
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify(body)
     });
+
   const body = { txid: f.txid, invoiceDeepLink: f.invoice.toWalletDeeplinkUri() };
   assert.equal((await request(body, "wrong")).status, 401);
   assert.equal((await request({ ...body, txid: "invalid" })).status, 400);
@@ -174,4 +175,27 @@ test("the verifier endpoint requires service authentication and works without a 
   assert.equal(failure.stage, "getblockheader");
   assert.equal(failure.rpcCode, -32601);
   assert.doesNotMatch(JSON.stringify({ failure, logs }), /private-upstream-error|test-service-token/);
+});
+
+test("explicit REST block reads preserve canonical checks when JSON-RPC block methods are unavailable", async () => {
+  const f = await fixture();
+  const urls = [];
+  const blocks = new Map([[blockHash, f.block], ["150", f.block], [tipHash, f.tip]]);
+  const blockRpc = createBlockReadRpc("https://blockchain.example/api/", async url => {
+    urls.push(url.toString());
+    return Response.json({ result: blocks.get(url.pathname.split("/").at(-1)) });
+  });
+  const result = await f.verify(blockRpc);
+  assert.equal(result.status, "matched_confirmed");
+  assert.equal(result.confirmations, 6);
+  assert.equal(f.commands.includes("getblock"), false);
+  assert.equal(f.commands.includes("getblockhash"), false);
+  assert.equal(f.commands.includes("getblockheader"), false);
+  assert.equal(urls[1], "https://blockchain.example/api/vrsc/blockchain/getblock/150");
+  blocks.set("150", { ...f.block, hash: "ee".repeat(32) });
+  assert.equal((await f.verify(blockRpc)).status, "orphaned");
+  blocks.set("150", { ...f.block, height: 151 });
+  await assert.rejects(f.verify(blockRpc), /Invalid block REST response/);
+  const failed = createBlockReadRpc("https://blockchain.example/", async () => new Response(null, { status: 503 }));
+  await assert.rejects(f.verify(failed), error => error.stage === "getblock" && error.rpcCode === 503);
 });

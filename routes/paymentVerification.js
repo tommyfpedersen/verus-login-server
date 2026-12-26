@@ -19,6 +19,33 @@ async function rpcResult(rpc, cmd, params) {
   return response.result;
 }
 
+function createBlockReadRpc(apiBaseUrl, fetchImpl = fetch) {
+  const base = new URL(apiBaseUrl.endsWith("/") ? apiBaseUrl : `${apiBaseUrl}/`);
+  if (!["http:", "https:"].includes(base.protocol)) throw new Error("Invalid blockchain API URL");
+  return {
+    async request(request) {
+      const reference = request.getParams()[0];
+      if (!["getblock", "getblockhash", "getblockheader"].includes(request.cmd) ||
+          !(typeof reference === "string" && hashPattern.test(reference)) &&
+          !(Number.isSafeInteger(reference) && reference >= 0)) {
+        throw new VerificationError(request.cmd, "Invalid block lookup");
+      }
+      const response = await fetchImpl(new URL(`vrsc/blockchain/getblock/${reference}`, base), {
+        signal: AbortSignal.timeout(15000)
+      });
+      if (!response.ok) throw new VerificationError(request.cmd, "Block REST lookup failed", response.status);
+      const payload = await response.json();
+      const block = payload?.result;
+      if (payload?.error != null || !block || typeof block.hash !== "string" ||
+          !hashPattern.test(block.hash) || !Number.isSafeInteger(block.height) || block.height < 0 ||
+          (typeof reference === "number" ? block.height !== reference : block.hash !== reference)) {
+        throw new VerificationError(request.cmd, "Invalid block REST response");
+      }
+      return { result: request.cmd === "getblockhash" ? block.hash : block };
+    }
+  };
+}
+
 function matchingOutputs(transaction, invoice, primitives) {
   const tagHash = primitives.fromBase58Check(invoice.details.tag.toAddress()).hash;
   const recipient = primitives.fromBase58Check(invoice.details.destination.getAddressString()).hash;
@@ -50,7 +77,7 @@ function matchingOutputs(transaction, invoice, primitives) {
   return matches;
 }
 
-async function verifyInvoiceTransaction({ verus, primitives, invoiceDeepLink, txid, recipient, signer }) {
+async function verifyInvoiceTransaction({ verus, primitives, invoiceDeepLink, txid, recipient, signer, blockRpc }) {
   const invoice = primitives.VerusPayInvoice.fromWalletDeeplinkUri(invoiceDeepLink);
   if (!invoice.isSigned() || invoice.getVersionNoFlags().toNumber() !== 4 ||
       !invoice.details.isTagged() || !invoice.details.isValid() ||
@@ -101,16 +128,16 @@ async function verifyInvoiceTransaction({ verus, primitives, invoiceDeepLink, tx
     return finish({ status: mismatch || "matched_unconfirmed", confirmations: 0, outputIndexes });
   }
   if (!hashPattern.test(raw.blockhash)) throw new Error("Invalid block hash");
-  const block = await rpcResult(rpc, "getblock", [raw.blockhash, 1]);
+  const block = await rpcResult(blockRpc || rpc, "getblock", [raw.blockhash, 1]);
   if (block.hash !== raw.blockhash || !Number.isSafeInteger(block.height) || block.height < 0 ||
       !Array.isArray(block.tx) || !block.tx.includes(txid)) {
     throw new VerificationError("block-validation", "Invalid containing block");
   }
-  const canonicalHash = await rpcResult(rpc, "getblockhash", [block.height]);
+  const canonicalHash = await rpcResult(blockRpc || rpc, "getblockhash", [block.height]);
   if (canonicalHash !== raw.blockhash || raw.confirmations < 0) {
     return finish({ status: mismatch || "orphaned", confirmations: 0, outputIndexes });
   }
-  const tip = await rpcResult(rpc, "getblockheader", [observedTip, true]);
+  const tip = await rpcResult(blockRpc || rpc, "getblockheader", [observedTip, true]);
   if (tip.hash !== observedTip || !Number.isSafeInteger(tip.height) || tip.height < block.height) {
     throw new VerificationError("tip-validation", "Invalid chain height");
   }
@@ -120,4 +147,4 @@ async function verifyInvoiceTransaction({ verus, primitives, invoiceDeepLink, tx
   return finish({ status, confirmations, outputIndexes, blockHeight: block.height, blockHash: block.hash });
 }
 
-module.exports = { verifyInvoiceTransaction, VerificationError };
+module.exports = { verifyInvoiceTransaction, VerificationError, createBlockReadRpc };

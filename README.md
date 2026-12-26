@@ -127,6 +127,16 @@ Verification failures expose only a safe `stage` and, when available, a numeric
 and chain-snapshot changes without exposing the upstream error text, invoice
 or credentials.
 
+If the signing SDK's JSON-RPC endpoint lacks block methods, set
+`INVOICE_BLOCKCHAIN_API_BASE_URL` in the login server to the same REST API base
+URL used by the dashboard's `API_BASE_URL`. The verifier explicitly uses
+`vrsc/blockchain/getblock/<hash-or-height>` for containing blocks, the canonical
+block at a height, and the sampled tip's height. It validates returned hashes
+and heights and still checks the tip before and after verification through the
+SDK. This is a configured transport, not a fallback after a failed check; REST
+failures remain errors. Leave it unset when the SDK endpoint supports all block
+methods. No new invoice or payment is needed when changing this configuration.
+
 The response reports `readOnly:true`, `premiumActivated:false`, transaction ID,
 status, matching output indexes, sampled chain tip and current confirmations.
 Only one direct native identity output with the exact signed amount and X-tag
