@@ -61,15 +61,24 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
       pending.set(orderId, entry);
       active++;
       entry.promise = (async () => {
+        entry.stage = "sdk-loading";
         const library = sdk || require("verusid-ts-client");
         const { primitives, VerusIdInterface } = library;
+        entry.stage = "sdk-capabilities";
+        if (invoiceVersion === 4 && (!primitives.CompactXAddressObject?.fromAddress ||
+            !primitives.VERUSPAY_VERSION_4 || !primitives.VerusPayInvoice.fromQrString)) {
+          throw new Error("Installed SDK does not support tagged v4 invoices");
+        }
+        entry.stage = "recipient-validation";
         const verus = client || new VerusIdInterface(env.CHAIN, env.API, { timeout: 15000 });
         const recipient = primitives.fromBase58Check(env.INVOICE_RECIPIENT_IADDRESS);
         if (recipient.version !== 102 || recipient.hash.length !== 20) {
           throw new Error("Invoice recipient must be an identity address");
         }
+        entry.stage = "chain-height";
         const height = await verus.getCurrentHeight();
         if (!Number.isSafeInteger(height) || height < 0) throw new Error("Invalid chain height");
+        entry.stage = "invoice-details";
         const paymentTag = invoiceVersion === 4 ? primitives.toBase58Check(
           createHash("sha256").update(JSON.stringify([
             "cryptodashboard-premium-order-v1", MAINNET, env.INVOICE_RECIPIENT_IADDRESS, orderId
@@ -85,13 +94,16 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
           ...(paymentTag ? { tag: primitives.CompactXAddressObject.fromAddress(paymentTag) } : {})
         }, invoiceVersion === 4 ? primitives.VERUSPAY_VERSION_4 : primitives.VERUSPAY_VERSION_3);
         details.setFlags({ expires: true, isTagged: invoiceVersion === 4 });
+        entry.stage = "invoice-signing";
         const invoice = await verus.createVerusPayInvoice(
           details, env.SIGNING_IADDRESS, env.PRIVATE_KEY, undefined, height, MAINNET
         );
+        entry.stage = "invoice-serialization";
         const deepLink = invoice.toWalletDeeplinkUri();
         const qrString = invoice.toQrString();
         const restored = primitives.VerusPayInvoice.fromWalletDeeplinkUri(deepLink);
         if (invoiceVersion === 4) {
+          entry.stage = "tag-roundtrip";
           for (const candidate of [restored, primitives.VerusPayInvoice.fromQrString(qrString)]) {
             if (candidate.getVersionNoFlags().toNumber() !== 4 ||
                 !candidate.details.isTagged() || candidate.details.tag.toAddress() !== paymentTag ||
@@ -103,6 +115,7 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
             }
           }
         }
+        entry.stage = "signature-verification";
         if (!await verus.verifySignedVerusPayInvoice(restored, undefined, MAINNET)) {
           throw new Error("Invoice signature verification failed");
         }
@@ -121,8 +134,10 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
     } catch (error) {
       if (pending.get(orderId) === entry) pending.delete(orderId);
       // Do not log SDK errors: they may contain signing material or RPC credentials.
-      console.error("Invoice generation or signature verification failed");
-      return res.status(502).json({ success: false, error: "Unable to generate a signed invoice. Try again later." });
+      console.error("Invoice generation failed at stage:", entry.stage);
+      return res.status(502).json({
+        success: false, error: "Unable to generate a signed invoice. Try again later.", stage: entry.stage
+      });
     }
   });
   return router;

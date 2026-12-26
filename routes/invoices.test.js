@@ -148,6 +148,49 @@ test("v4 requests fail closed when the SDK strips or changes the tag", async t =
   }
 });
 
+test("tagged v4 invoices survive real offline signing and cryptographic verification", async t => {
+  const { ECPair, networks } = require("@bitgo/utxo-lib");
+  const key = ECPair.makeRandom({ network: networks.verus });
+  const identity = {
+    status: "active",
+    identity: { identityaddress: chain, minimumsignatures: 1, primaryaddresses: [key.getAddress()] }
+  };
+  const offline = new sdk.VerusIdInterface(chain, "http://offline.invalid");
+  const client = {
+    async getCurrentHeight() { return 100; },
+    async createVerusPayInvoice(details, signingId, wif, unused, height, chainId) {
+      return offline.createVerusPayInvoice(details, signingId, wif, identity, height, chainId);
+    },
+    async verifySignedVerusPayInvoice(invoice) {
+      assert.equal(invoice.isSigned(), true);
+      return offline.verifySignedVerusPayInvoice(invoice, identity, chain);
+    }
+  };
+  const f = await fixture(t, { client });
+  f.env.PRIVATE_KEY = key.toWIF();
+  const response = await f.post({ orderId: "signed-tag-test", amountVrsc: "0.01", invoiceVersion: 4 });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  const restored = sdk.primitives.VerusPayInvoice.fromQrString(result.data.qrString);
+  assert.equal(await offline.verifySignedVerusPayInvoice(restored, identity, chain), true);
+  restored.details.tag = sdk.primitives.CompactXAddressObject.fromAddress(
+    sdk.primitives.toBase58Check(Buffer.alloc(20, 9), 137)
+  );
+  assert.equal(await offline.verifySignedVerusPayInvoice(restored, identity, chain), false);
+});
+
+test("unsupported SDK capabilities return a safe failure stage without signing or leaking errors", async t => {
+  const errors = [];
+  t.mock.method(console, "error", (...args) => { errors.push(args.join(" ")); });
+  const f = await fixture(t, { sdk: { ...sdk, primitives: { ...sdk.primitives, CompactXAddressObject: undefined } } });
+  const response = await f.post({ orderId: "unsupported-tag-test", amountVrsc: "0.01", invoiceVersion: 4 });
+  assert.equal(response.status, 502);
+  const result = await response.json();
+  assert.equal(result.stage, "sdk-capabilities");
+  assert.equal(f.calls.length, 0);
+  assert.doesNotMatch(JSON.stringify({ result, errors }), /test-signing-key|test-service-token/);
+});
+
 test("fails closed for wrong network, missing config and invalid signature; failed orders can retry", async t => {
   t.mock.method(console, "error", () => {});
   const f = await fixture(t);

@@ -98,6 +98,12 @@ Keep this endpoint behind HTTPS and preferably restrict it to your dashboard
 server at the reverse proxy. Missing configuration returns 503, invalid
 authentication 401, invalid input 400, and signing/verification failures 502.
 SDK errors are not logged verbatim because they can contain credentials.
+Generation errors include a safe `stage` field (and log only that stage) to
+distinguish SDK loading/capabilities, recipient validation, chain-height lookup,
+invoice construction/signing/serialization, tag round-trip and signature
+verification failures. No SDK exception text or invoice payload is exposed.
+If tagged invoices fail at `sdk-capabilities`, deploy the manifest and lockfile
+as well as the routes and run `yarn install --frozen-lockfile` before restarting.
 
 This implements legacy VerusPay v3 and opt-in tagged v4 invoices; the SDK also
 offers newer generic request APIs. **It does not implement payment matching or
