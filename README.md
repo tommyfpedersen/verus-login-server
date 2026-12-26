@@ -73,6 +73,20 @@ Invoices expire at the current height plus 30 blocks, not a guaranteed 30 minute
 The generated invoice is round-tripped through the SDK and its signature verified
 before returning it.
 
+Opt in to tagged **v4** invoices by adding `"invoiceVersion":4` to the request.
+The service derives a deterministic X-address tag from the mainnet chain,
+configured recipient and order ID, embeds it in the signed invoice, and returns
+`invoiceVersion:4` and `paymentTag` alongside the existing fields. The tag must
+survive both wallet-deep-link and QR deserialization, with unchanged amount,
+recipient, currency and expiry; otherwise generation fails. Reusing an order ID
+with a different version returns 409. The default remains untagged v3.
+
+A tag makes an order reference available for a compatible wallet to put into
+the transaction's `vdxftag`. It does **not** prove that a wallet actually does so,
+nor verify a payment. Confirm wallet compatibility and inspect a real tagged
+transaction before enabling checkout. Never fall back to amount/time matching
+when a tag is absent.
+
 Repeated order IDs with the same amount share the same result for up to 30
 minutes within one process; different amounts return HTTP 409. This bounded
 in-memory deduplication does not survive restart or coordinate replicas. The
@@ -85,9 +99,9 @@ server at the reverse proxy. Missing configuration returns 503, invalid
 authentication 401, invalid input 400, and signing/verification failures 502.
 SDK errors are not logged verbatim because they can contain credentials.
 
-This implements legacy VerusPay v3 invoices for the documented wallet flow; the
-SDK also offers newer generic request APIs. **It does not implement payment
-matching, subscription activation, or a unique on-chain order tag.** Do not
+This implements legacy VerusPay v3 and opt-in tagged v4 invoices; the SDK also
+offers newer generic request APIs. **It does not implement payment matching or
+subscription activation.** Do not
 activate premium from amount/recipient/time matching alone. Verify compatibility
 with your Verus Mobile version and establish unique payment matching before
 enabling real checkout. No live payment or signing key was used in local tests.

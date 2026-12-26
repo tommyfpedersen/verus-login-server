@@ -18,7 +18,9 @@ async function fixture(t, overrides = {}) {
     async getCurrentHeight() { return 100; },
     async createVerusPayInvoice(...args) {
       calls.push(args);
-      return new sdk.primitives.VerusPayInvoice({ details: args[0], version: sdk.primitives.VERUSPAY_VERSION_3 });
+      return new sdk.primitives.VerusPayInvoice({
+        details: args[0], version: args[0].isTagged() ? sdk.primitives.VERUSPAY_VERSION_4 : sdk.primitives.VERUSPAY_VERSION_3
+      });
     },
     async verifySignedVerusPayInvoice(invoice) {
       assert.equal(invoice.details.amount.toString(), calls.at(-1)[0].amount.toString());
@@ -75,7 +77,75 @@ test("rejects unauthenticated and invalid invoice requests without signing", asy
     assert.equal((await f.post({ orderId: "test", amountVrsc })).status, 400);
   }
   assert.equal((await f.post({ orderId: "test", amountVrsc: "1", recipient: chain })).status, 400);
+  for (const invoiceVersion of [2, 5, "4", null, true]) {
+    assert.equal((await f.post({ orderId: "test", amountVrsc: "1", invoiceVersion })).status, 400);
+  }
   assert.equal(f.calls.length, 0);
+});
+
+test("v4 invoices embed a stable order-specific tag in both wallet formats without changing payment details", async t => {
+  const f = await fixture(t);
+  const body = { orderId: "tagged-order-1", amountVrsc: "0.19153459", invoiceVersion: 4 };
+  const response = await f.post(body);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.data.invoiceVersion, 4);
+  assert.match(result.data.paymentTag, /^x[1-9A-HJ-NP-Za-km-z]{33}$/);
+  for (const restored of [
+    sdk.primitives.VerusPayInvoice.fromWalletDeeplinkUri(result.data.deepLink),
+    sdk.primitives.VerusPayInvoice.fromQrString(result.data.qrString)
+  ]) {
+    assert.equal(restored.getVersionNoFlags().toNumber(), 4);
+    assert.equal(restored.details.isTagged(), true);
+    assert.equal(restored.details.tag.toAddress(), result.data.paymentTag);
+    assert.equal(restored.details.amount.toString(), "19153459");
+    assert.equal(restored.details.destination.getAddressString(), chain);
+    assert.equal(restored.details.requestedcurrencyid, chain);
+    assert.equal(restored.details.expiryheight.toNumber(), 130);
+  }
+  assert.deepEqual(await (await f.post(body)).json(), result);
+  assert.equal((await f.post({ ...body, invoiceVersion: 3 })).status, 409);
+  const different = await (await f.post({ ...body, orderId: "tagged-order-2" })).json();
+  assert.notEqual(different.data.paymentTag, result.data.paymentTag);
+  const restarted = await fixture(t);
+  const regenerated = await (await restarted.post(body)).json();
+  assert.equal(regenerated.data.paymentTag, result.data.paymentTag);
+  const { Transaction, networks } = require("@bitgo/utxo-lib");
+  const recipient = new sdk.primitives.TransferDestination({
+    type: sdk.primitives.DEST_ID, destinationBytes: sdk.primitives.fromBase58Check(chain).hash
+  });
+  const hex = sdk.VerusIdInterface.createUnfundedCurrencyTransferTransaction(chain, [{
+    currencies: { [chain]: result.data.amountSatoshis }, address: recipient, vdxftag: result.data.paymentTag
+  }], result.data.expiryHeight);
+  const transaction = Transaction.fromHex(hex, networks.verus);
+  const script = new sdk.primitives.SmartTransactionScript();
+  script.fromBuffer(transaction.outs[0].script);
+  assert.equal(script.masterOptCC.toChunk().toString("hex"),
+    "04030001011505" + sdk.primitives.fromBase58Check(result.data.paymentTag).hash.toString("hex"));
+  assert.equal(script.paramsOptCC.destinations[0].toAddress(), chain);
+  assert.equal(transaction.outs[0].value, 19153459);
+});
+
+test("v4 requests fail closed when the SDK strips or changes the tag", async t => {
+  t.mock.method(console, "error", () => {});
+  for (const mode of ["stripped", "changed"]) {
+    const client = {
+      async getCurrentHeight() { return 100; },
+      async createVerusPayInvoice(details) {
+        if (mode === "changed") {
+          details.tag = sdk.primitives.CompactXAddressObject.fromAddress(
+            sdk.primitives.toBase58Check(Buffer.alloc(20, 7), 137)
+          );
+        }
+        return new sdk.primitives.VerusPayInvoice({
+          details, version: mode === "stripped" ? sdk.primitives.VERUSPAY_VERSION_3 : sdk.primitives.VERUSPAY_VERSION_4
+        });
+      },
+      async verifySignedVerusPayInvoice() { return true; }
+    };
+    const f = await fixture(t, { client });
+    assert.equal((await f.post({ orderId: "tagged-order", amountVrsc: "1", invoiceVersion: 4 })).status, 502);
+  }
 });
 
 test("fails closed for wrong network, missing config and invalid signature; failed orders can retry", async t => {

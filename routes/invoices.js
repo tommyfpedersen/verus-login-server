@@ -1,5 +1,5 @@
 const { Router } = require("express");
-const { timingSafeEqual } = require("node:crypto");
+const { timingSafeEqual, createHash } = require("node:crypto");
 
 const MAINNET = "i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV";
 
@@ -37,26 +37,27 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
       console.error("Invoice service mainnet configuration is incomplete or invalid");
       return res.status(503).json({ success: false, error: "Invoice service is not configured." });
     }
-    const { orderId, amountVrsc } = req.body || {};
+    const { orderId, amountVrsc, invoiceVersion = 3 } = req.body || {};
     const units = amountUnits(amountVrsc);
     if (typeof orderId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(orderId) ||
         units === null || units < min || units > max ||
-        Object.keys(req.body).some(key => !["orderId", "amountVrsc"].includes(key))) {
-      return res.status(400).json({ success: false, error: "Provide orderId and amountVrsc within the configured limits." });
+        ![3, 4].includes(invoiceVersion) ||
+        Object.keys(req.body).some(key => !["orderId", "amountVrsc", "invoiceVersion"].includes(key))) {
+      return res.status(400).json({ success: false, error: "Provide orderId, amountVrsc within the configured limits, and optional invoiceVersion (3 or 4)." });
     }
     for (const [key, entry] of pending) {
       if (entry.finished && entry.expiresAt <= now()) pending.delete(key);
     }
     const existing = pending.get(orderId);
-    if (existing && existing.units !== units) {
-      return res.status(409).json({ success: false, error: "Order already has a different invoice amount." });
+    if (existing && (existing.units !== units || existing.invoiceVersion !== invoiceVersion)) {
+      return res.status(409).json({ success: false, error: "Order already has a different invoice amount or version." });
     }
     if (!existing && (pending.size >= 1000 || active >= 4)) {
       return res.status(503).json({ success: false, error: "Invoice service is busy. Try again later." });
     }
     let entry = existing;
     if (!entry) {
-      entry = { units, finished: false };
+      entry = { units, invoiceVersion, finished: false };
       pending.set(orderId, entry);
       active++;
       entry.promise = (async () => {
@@ -69,20 +70,39 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
         }
         const height = await verus.getCurrentHeight();
         if (!Number.isSafeInteger(height) || height < 0) throw new Error("Invalid chain height");
+        const paymentTag = invoiceVersion === 4 ? primitives.toBase58Check(
+          createHash("sha256").update(JSON.stringify([
+            "cryptodashboard-premium-order-v1", MAINNET, env.INVOICE_RECIPIENT_IADDRESS, orderId
+          ])).digest().subarray(0, 20), 137
+        ) : undefined;
         const details = new primitives.VerusPayInvoiceDetails({
           amount: new primitives.BigNumber(units.toString()),
           destination: new primitives.TransferDestination({
             type: primitives.DEST_ID, destinationBytes: recipient.hash
           }),
           requestedcurrencyid: MAINNET,
-          expiryheight: new primitives.BigNumber(height + 30)
-        });
-        details.setFlags({ expires: true });
+          expiryheight: new primitives.BigNumber(height + 30),
+          ...(paymentTag ? { tag: primitives.CompactXAddressObject.fromAddress(paymentTag) } : {})
+        }, invoiceVersion === 4 ? primitives.VERUSPAY_VERSION_4 : primitives.VERUSPAY_VERSION_3);
+        details.setFlags({ expires: true, isTagged: invoiceVersion === 4 });
         const invoice = await verus.createVerusPayInvoice(
           details, env.SIGNING_IADDRESS, env.PRIVATE_KEY, undefined, height, MAINNET
         );
         const deepLink = invoice.toWalletDeeplinkUri();
+        const qrString = invoice.toQrString();
         const restored = primitives.VerusPayInvoice.fromWalletDeeplinkUri(deepLink);
+        if (invoiceVersion === 4) {
+          for (const candidate of [restored, primitives.VerusPayInvoice.fromQrString(qrString)]) {
+            if (candidate.getVersionNoFlags().toNumber() !== 4 ||
+                !candidate.details.isTagged() || candidate.details.tag.toAddress() !== paymentTag ||
+                candidate.details.amount.toString() !== units.toString() ||
+                candidate.details.destination.getAddressString() !== env.INVOICE_RECIPIENT_IADDRESS ||
+                candidate.details.requestedcurrencyid !== MAINNET ||
+                !candidate.details.expires() || candidate.details.expiryheight.toNumber() !== height + 30) {
+              throw new Error("Tagged invoice serialization mismatch");
+            }
+          }
+        }
         if (!await verus.verifySignedVerusPayInvoice(restored, undefined, MAINNET)) {
           throw new Error("Invoice signature verification failed");
         }
@@ -91,7 +111,8 @@ function createInvoiceRouter({ env = process.env, sdk, client, now = Date.now } 
         return {
           orderId, amountSatoshis: units.toString(), currencyId: MAINNET,
           recipient: env.INVOICE_RECIPIENT_IADDRESS, signingIdentity: env.SIGNING_IADDRESS,
-          expiryHeight: height + 30, deepLink, qrString: invoice.toQrString()
+          expiryHeight: height + 30, deepLink, qrString,
+          ...(paymentTag ? { invoiceVersion: 4, paymentTag } : {})
         };
       })().finally(() => { active--; });
     }
