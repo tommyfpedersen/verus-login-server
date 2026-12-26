@@ -136,6 +136,9 @@ and heights and still checks the tip before and after verification through the
 SDK. This is a configured transport, not a fallback after a failed check; REST
 failures remain errors. Leave it unset when the SDK endpoint supports all block
 methods. No new invoice or payment is needed when changing this configuration.
+Block membership accepts either transaction-ID strings (verbose JSON-RPC
+blocks) or decoded transaction objects with an exact `txid` (dashboard REST
+blocks); neither representation bypasses membership or canonical-chain checks.
 
 The response reports `readOnly:true`, `premiumActivated:false`, transaction ID,
 status, matching output indexes, sampled chain tip and current confirmations.

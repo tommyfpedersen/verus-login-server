@@ -130,7 +130,10 @@ async function verifyInvoiceTransaction({ verus, primitives, invoiceDeepLink, tx
   if (!hashPattern.test(raw.blockhash)) throw new Error("Invalid block hash");
   const block = await rpcResult(blockRpc || rpc, "getblock", [raw.blockhash, 1]);
   if (block.hash !== raw.blockhash || !Number.isSafeInteger(block.height) || block.height < 0 ||
-      !Array.isArray(block.tx) || !block.tx.includes(txid)) {
+      !Array.isArray(block.tx) || !block.tx.some(transaction =>
+        typeof transaction === "string" ? transaction === txid :
+          transaction != null && typeof transaction === "object" &&
+          !Array.isArray(transaction) && transaction.txid === txid)) {
     throw new VerificationError("block-validation", "Invalid containing block");
   }
   const canonicalHash = await rpcResult(blockRpc || rpc, "getblockhash", [block.height]);

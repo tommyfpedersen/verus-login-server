@@ -179,6 +179,7 @@ test("the verifier endpoint requires service authentication and works without a 
 
 test("explicit REST block reads preserve canonical checks when JSON-RPC block methods are unavailable", async () => {
   const f = await fixture();
+  f.block.tx = [{ txid: f.txid }];
   const urls = [];
   const blocks = new Map([[blockHash, f.block], ["150", f.block], [tipHash, f.tip]]);
   const blockRpc = createBlockReadRpc("https://blockchain.example/api/", async url => {
@@ -192,6 +193,9 @@ test("explicit REST block reads preserve canonical checks when JSON-RPC block me
   assert.equal(f.commands.includes("getblockhash"), false);
   assert.equal(f.commands.includes("getblockheader"), false);
   assert.equal(urls[1], "https://blockchain.example/api/vrsc/blockchain/getblock/150");
+  f.block.tx = [{ txid: "ee".repeat(32) }];
+  await assert.rejects(f.verify(blockRpc), error => error.stage === "block-validation");
+  f.block.tx = [{ txid: f.txid }];
   blocks.set("150", { ...f.block, hash: "ee".repeat(32) });
   assert.equal((await f.verify(blockRpc)).status, "orphaned");
   blocks.set("150", { ...f.block, height: 151 });
